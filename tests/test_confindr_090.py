@@ -389,6 +389,19 @@ def test_report_has_informational_median_columns(tmp_path):
     assert rows[0]['BasesExamined'] == '20931'
 
 
+def test_get_version_uses_metadata_without_pkg_resources(monkeypatch):
+    monkeypatch.setattr(M, 'distribution_version', lambda name: '0.9.0')
+    assert M.get_version() == 'ConFindr 0.9.0'
+
+
+def test_get_version_handles_missing_distribution(monkeypatch):
+    def missing_distribution(name):
+        raise M.PackageNotFoundError(name)
+
+    monkeypatch.setattr(M, 'distribution_version', missing_distribution)
+    assert M.get_version() == 'ConFindr (Unknown version)'
+
+
 def test_write_output_migrates_legacy_report_and_keeps_existing_rows(tmp_path):
     p = tmp_path / 'confindr_report.csv'
     legacy_header = [

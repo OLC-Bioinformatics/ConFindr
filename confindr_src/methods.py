@@ -8,7 +8,6 @@ import zlib
 from statistics import mean, median, stdev
 import multiprocessing
 import urllib.request
-import pkg_resources
 import numpy as np
 import subprocess
 import logging
@@ -22,6 +21,16 @@ import math
 import csv
 import os
 import tempfile
+
+try:
+    from importlib.metadata import PackageNotFoundError
+    from importlib.metadata import version as distribution_version
+except ImportError:
+    from pkg_resources import DistributionNotFound as PackageNotFoundError
+    from pkg_resources import get_distribution
+
+    def distribution_version(package_name):
+        return get_distribution(package_name).version
 
 
 def download_mash_sketch(output_folder):
@@ -2290,7 +2299,6 @@ def check_acceptable_xmx(xmx_string):
 
 def get_version():
     try:
-        version = 'ConFindr {}'.format(pkg_resources.get_distribution('confindr').version)
-    except pkg_resources.DistributionNotFound:
-        version = 'ConFindr (Unknown version)'
-    return version
+        return 'ConFindr {}'.format(distribution_version('confindr'))
+    except PackageNotFoundError:
+        return 'ConFindr (Unknown version)'
