@@ -1,0 +1,218 @@
+import os
+import subprocess
+import sys
+import pysam
+import pytest
+from Bio.Seq import Seq
+from Bio.SeqRecord import SeqRecord
+from confindr_src import methods as M
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RC = str.maketrans('ACGTN', 'TGCAN')
+
+
+def old_reference_dependent_calls(sites):
+    """Test-only reconstruction of which recorded columns 0.8.2 counted."""
+    result = set()
+    for name, (ref, cats) in sites.items():
+        counts = {}
+        for cat, bases in cats.items():
+            if 'filtered' not in cat:
+                for base, n in bases.items():
+                    counts[base] = counts.get(base, 0) + n
+        total = sum(counts.values())
+        if any(base != ref and n >= 3 and n / total >= 0.05
+               for base, n in counts.items()):
+            result.add(name)
+    return result
+
+
+def column(ref, counts):
+    cats = {'congruent_ref': {}, 'forward_SNV_reverse_UM_QF': {}}
+    for base, n in counts.items():
+        cats['congruent_ref' if base == ref else 'forward_SNV_reverse_UM_QF'][base] = n
+    return ref, cats
+
+
+def test_only_fixed_differences_are_removed():
+    sites = {
+        'fixed': column('T', {'A': 45}),
+        'fixed_with_noise': column('T', {'A': 28, 'T': 2}),
+        'mixed': column('C', {'C': 19, 'T': 4}),
+        'alternative_majority': column('C', {'C': 4, 'T': 19}),
+        'two_alternatives': column('C', {'A': 10, 'G': 10}),
+        'low_fraction': column('C', {'C': 98, 'T': 3}),
+    }
+    # 3/101 is below 5%; use an exact boundary too.
+    sites['boundary'] = column('C', {'C': 57, 'T': 3})
+    current = {name for name, (ref, cats) in sites.items()
+               if M.find_multibase_positions(ref, cats, 3, 0.05)[1]}
+    old = old_reference_dependent_calls(sites)
+    assert old == {'fixed', 'fixed_with_noise', 'mixed', 'alternative_majority',
+                   'two_alternatives', 'boundary'}
+    assert current == {'mixed', 'alternative_majority', 'two_alternatives', 'boundary'}
+    assert old - current == {'fixed', 'fixed_with_noise'}
+
+
+@pytest.mark.parametrize('ref', list('ACGT'))
+def test_reference_category_is_counted(ref):
+    alt = next(b for b in 'ACGT' if b != ref)
+    cats = {
+        'congruent_ref': {ref: 2},
+        'forward_ref_reverse_UM_QF': {ref: 1},
+        'reverse_SNV_forward_UM_QF': {alt: 3},
+        'reverse_quality_filtered': {ref: 100},
+    }
+    _, passed, total = M.find_multibase_positions(ref, cats, 3, 0.05)
+    assert passed
+    assert total == 6
+
+
+def make_inputs(tmp_path):
+    # Acyclic-looking deterministic sequence; vary positions to avoid repeats.
+    pattern = 'ACGGTTGACATGCTAGCATTCGGAATCGATCGTAGCTAGGCTAACGTTGCA'
+    reference = (pattern * 2)[:90]
+    fixed_pos, mixed_pos = 30, 60
+    fixed_alt = next(b for b in 'ACGT' if b != reference[fixed_pos])
+    mixed_alt = next(b for b in 'ACGT' if b != reference[mixed_pos])
+    fasta = str(tmp_path / 'ref.fasta')
+    with open(fasta, 'w') as f:
+        f.write('>gene_1\n' + reference + '\n')
+    pysam.faidx(fasta)
+    bam = str(tmp_path / 'reads.bam')
+    records = {}
+    header = {'HD': {'VN': '1.0', 'SO': 'coordinate'},
+              'SQ': [{'SN': 'gene_1', 'LN': len(reference)}]}
+    with pysam.AlignmentFile(bam, 'wb', header=header) as out:
+        for i in range(20):
+            seq = list(reference)
+            seq[fixed_pos] = fixed_alt
+            if i < 4:
+                seq[mixed_pos] = mixed_alt
+            oriented = ''.join(seq)
+            reverse = i >= 10
+            quals = [38] * len(oriented)
+            a = pysam.AlignedSegment()
+            a.query_name = 'read%d' % i
+            a.query_sequence = oriented
+            a.flag = 16 if reverse else 0
+            a.reference_id = 0
+            a.reference_start = 0
+            a.mapping_quality = 60
+            a.cigar = [(0, len(oriented))]
+            a.query_qualities = quals
+            out.write(a)
+            fastq_seq = oriented.translate(RC)[::-1] if reverse else oriented
+            fastq_q = quals[::-1] if reverse else list(quals)
+            records[a.query_name] = None
+            rec = SeqRecord(Seq(fastq_seq), id=a.query_name)
+            rec.letter_annotations['phred_quality'] = fastq_q
+            # The reader looks up /2 for reads that are not marked as read 1.
+            records[a.query_name + '/2'] = rec
+    pysam.index(bam)
+    alleles = {'gene_1': SeqRecord(Seq(reference), id='gene_1')}
+    return fasta, bam, alleles, records, fixed_pos + 1, mixed_pos + 1
+
+
+def positions(text):
+    return {int(line.split(',')[1]) for line in (text or '').splitlines() if line}
+
+
+@pytest.mark.parametrize('path', ['python', 'fast'])
+def test_both_pileups_always_require_two_alleles(tmp_path, path):
+    fasta, bam, alleles, records, fixed, mixed = make_inputs(tmp_path)
+    if path == 'python':
+        _, out = M.read_contig('gene_1', bam, fasta, alleles, records,
+                               quality_cutoff=20, base_cutoff=3, base_fraction_cutoff=0.05)
+    else:
+        _, out = M.read_contig_fast('gene_1', bam, fasta, alleles,
+                                    quality_cutoff=20, base_cutoff=3, base_fraction_cutoff=0.05)
+    assert fixed not in positions(out)
+    assert positions(out) == {mixed}
+
+
+def test_reverse_strand_uses_quality_of_aligned_base(tmp_path):
+    from types import SimpleNamespace
+    fasta, bam, alleles, records, _, _ = make_inputs(tmp_path)
+    with pysam.AlignmentFile(bam, 'rb') as f:
+        reverse = [r for r in f if r.is_reverse][0]
+    rec = records[reverse.query_name + '/2']
+    q = [11] * len(rec)
+    q[len(rec) - 1 - 12] = 37
+    rec.letter_annotations['phred_quality'] = q
+    pr = SimpleNamespace(alignment=reverse, query_position=12)
+    col = SimpleNamespace(pileups=[pr], pos=12, reference_name='gene_1')
+    _, qualities = M.characterise_read(col, str(alleles['gene_1'].seq), records, 20)
+    assert qualities == [37]
+    assert M._base_quality(None, 0) == 40
+    assert M._base_quality([5, 10, 30], 2) == 30
+
+
+def test_low_quality_reverse_mismatch_is_filtered(tmp_path):
+    fasta, bam, alleles, records, fixed, mixed = make_inputs(tmp_path)
+    # Make all reverse reads carry low quality at their sequencing-order position
+    # corresponding to the mixed site, and make forward mixed reads low quality too.
+    with pysam.AlignmentFile(bam, 'rb') as f:
+        for r in f:
+            rec = records[r.query_name + '/2']
+            q = list(rec.letter_annotations['phred_quality'])
+            p = mixed - 1
+            if r.is_reverse:
+                p = len(q) - 1 - p
+            q[p] = 5
+            rec.letter_annotations['phred_quality'] = q
+    _, out = M.read_contig('gene_1', bam, fasta, alleles, records,
+                           quality_cutoff=20, base_cutoff=3, base_fraction_cutoff=0.05)
+    assert positions(out) == set()
+
+
+def test_adaptive_cutoff_is_bounded_and_uses_mean_error():
+    k, _ = M.determine_cutoff([40] * 4000, 'A' * 400, 3, 1.0)
+    assert k == 3
+    k, _ = M.determine_cutoff([20] * 40000, 'A' * 400, 2, 1.0)
+    assert 4 <= k <= 20
+    k, _ = M._bounded_base_cutoff(0.5, 1000, 1000, 3, 1.0)
+    assert k == 20
+    k, _ = M.determine_cutoff([40] * 4000, 'A' * 400, 25, 1.0)
+    assert k == 25
+    mixed = [20] * 2000 + [40] * 2000
+    p = sum(10 ** (-q / 10.0) for q in mixed) / len(mixed)
+    assert M.determine_cutoff(mixed, 'A' * 100, 2, 1.0) == M._bounded_base_cutoff(p, 40, 100, 2, 1.0)
+
+
+def test_congruent_reporting_and_count_only_filter():
+    cats = {'congruent_SNV': {'A': 2, 'C': 2}, 'forward_SNV_reverse_UM_QF': {'A': 1},
+            'congruent_ref': {'G': 20}}
+    _, passed, _ = M.find_multibase_positions('G', cats, 3, 0.05)
+    assert passed['congruent']['A'] == 2
+    below = {'congruent_SNV': {'A': 1}, 'forward_ref_reverse_UM_QF': {'C': 3}}
+    _, passed, _ = M.find_multibase_positions('G', below, 3, None)
+    assert passed == {}
+
+
+def test_sample_cutoffs_unchanged(tmp_path):
+    for n, expected in [(9, 'False'), (10, 'True')]:
+        p = str(tmp_path / ('report%d.csv' % n))
+        M.write_output(p, 's', n, 'Salmonella', 1000, 'ND', snp_cutoff=10)
+        with open(p) as f:
+            text = f.read()
+        assert text.strip().splitlines()[-1].split(',')[3] == expected
+
+
+def run_cli(*args):
+    env = os.environ.copy()
+    env['PYTHONPATH'] = ROOT + os.pathsep + env.get('PYTHONPATH', '')
+    return subprocess.run([sys.executable, '-c', 'from confindr_src.confindr import main; main()', *args],
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def test_cli_has_no_legacy_switches():
+    p = run_cli('--help')
+    assert p.returncode == 0
+    assert '--fast_pileup' in p.stdout
+    assert '--multiallelic_only' not in p.stdout
+    assert '--legacy_quality' not in p.stdout
+    for flag in ['--multiallelic_only', '--legacy_quality']:
+        p = run_cli('-i', 'unused_input', '-o', 'unused_output', flag)
+        assert p.returncode != 0
+        assert 'unrecognized arguments' in p.stderr

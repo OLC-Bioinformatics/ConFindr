@@ -244,3 +244,14 @@ instead of rMLST. Activate this flag to force use of rMLST genes for all genera.
 - `-cgmlst`, `--cgmlst`: Path to a cgMLST database to use for contamination detection instead of using the default rMLST database. Sequences in this file should have headers in format `>genename_allelenumber`. To speed up ConFindr runs, clustering the cgMLST database with CD-HIT before running ConFindr is recommended. This is highly experimental, and results should be interpreted with great care.
 - `--fasta`: If activated, ConFindr will look for FASTA files instead of FASTQ for unpaired reads.
 - `-m`, `--min_matching_hashes`: Minimum number of matching hashes in a MASH screen in order for a genus to be considered present in a sample. Default is 150.
+
+## Version 0.9.0 calling and optional performance settings
+
+A contamination SNV (cSNV) requires at least two distinct A/C/G/T bases at the same position. Each base must meet the base-count cutoff and, when enabled, the base-fraction cutoff. Reference-matching reads use the same filters. Fixed differences between a sample and the reference are not counted.
+
+The following performance options are disabled by default:
+
+- `--fast_pileup`: screen columns using C-level counting.
+- `--gene_workers N`: process genes using N worker processes with shared initialization.
+- `--consensus_ref`: use the sample's KMA consensus as the reference.
+- `--max_depth N`: subsample reads to cap mean per-gene coverage.

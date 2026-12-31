@@ -100,7 +100,11 @@ def confindr(args):
                                use_rmlst=args.rmlst,
                                min_matching_hashes=min_matching_hashes,
                                fasta=args.fasta,
-                               debug=args.verbosity)
+                               debug=args.verbosity,
+                               fast_pileup=args.fast_pileup,
+                               consensus_ref=args.consensus_ref,
+                               max_depth=args.max_depth,
+                               gene_workers=args.gene_workers)
         except subprocess.CalledProcessError:
             # If something unforeseen goes wrong, traceback will be printed to screen.
             # We then add the sample to the report with a note that it failed.
@@ -225,6 +229,26 @@ def main():
                         type=int,
                         help='Minimum number of matching hashes in a MASH screen in order for a genus to be considered '
                              'present in a sample. Default is 150')
+    parser.add_argument('--fast_pileup',
+                        default=False,
+                        action='store_true',
+                        help='Use C-level pysam count_coverage candidate screening and targeted read '
+                             'characterisation instead of the per-column Python pileup loop.')
+    parser.add_argument('--consensus_ref',
+                        default=False,
+                        action='store_true',
+                        help='Use KMA per-gene sample consensus (*_kma.fsa) as the reference sequence for '
+                             'read mapping and SNV calling instead of the database allele.')
+    parser.add_argument('--max_depth',
+                        default=0,
+                        type=int,
+                        help='Deterministic per-gene read-pair subsampling cap on mean coverage (e.g. 100). '
+                             '0 disables depth capping (default: 0).')
+    parser.add_argument('--gene_workers',
+                        default=None,
+                        type=int,
+                        help='Number of worker processes for per-gene pileup parallelism with shared '
+                             'worker initialization (default: None, uses original Pool(threads) behaviour).')
     args = parser.parse_args()
     # Setup the logger. TODO: Different colors for different levels.
     if args.verbosity == 'info':
