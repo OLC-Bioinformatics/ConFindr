@@ -155,6 +155,8 @@ The results file that ConFindr produces is in comma-separated value (CSV) format
 The file has the following headers: `Sample`, `Genus`, `NumContamSNVs`, `ContamStatus`, `MedianContamPercent`, `ContamPercentSD`, `BasesExamined`, and `DatabaseDownloadDate`. Of these, **ContamStatus is the most important**—it will be `True` if a sample
 is contaminated, and `False` if a sample is not contaminated. Detailed descriptions of each header follow.
 
+When appending to a report with the previous six-column format, ConFindr upgrades the header and fills the two new informational columns with `ND` for existing rows. Reports with an unrecognized header are rejected rather than appended with mismatched columns.
+
 - `Sample`: The name of the sample. ConFindr will take everything before the first underscore (\_) character to be the name of the sample, as done with samples coming from an Illumina MiSeq.
 - `Genus`: The genus that ConFindr thinks your sample is. If ConFindr couldn't figure out what genus your sample is from, this will be NA.
 If multiple genera were found, they will all be listed here, separated by a `:`

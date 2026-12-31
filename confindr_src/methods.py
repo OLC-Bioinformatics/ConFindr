@@ -13,6 +13,7 @@ import numpy as np
 import subprocess
 import logging
 import shutil
+import stat
 import tarfile
 import pysam
 import glob
@@ -20,6 +21,7 @@ import gzip
 import math
 import csv
 import os
+import tempfile
 
 
 def download_mash_sketch(output_folder):
@@ -1112,6 +1114,39 @@ def _base_quality(qquals, qpos):
     return qquals[qpos]
 
 
+def _has_nearby_snv(reference_sequence, query_sequence, contig_pos, query_pos,
+                     query_alignment_end):
+    ref_limit = len(reference_sequence) - 1
+    query_limit = query_alignment_end - 1
+    for offset in (-5, -4, -3, -2, -1, 1, 2, 3, 4, 5):
+        nearby_contig_pos = contig_pos + offset
+        nearby_query_pos = query_pos + offset
+        if (0 <= nearby_contig_pos < ref_limit
+                and 0 <= nearby_query_pos < query_limit
+                and reference_sequence[nearby_contig_pos]
+                != query_sequence[nearby_query_pos]):
+            return True
+    return False
+
+
+def _reference_cache_paths(sample_tmp_dir, sample_name, consensus_ref):
+    suffix = '_consensus' if consensus_ref else ''
+    return (
+        os.path.join(sample_tmp_dir, '{sn}{suffix}_alleles.fasta'.format(
+            sn=sample_name,
+            suffix=suffix,
+        )),
+        os.path.join(sample_tmp_dir, '{sn}{suffix}_contamination.bam'.format(
+            sn=sample_name,
+            suffix=suffix,
+        )),
+        os.path.join(sample_tmp_dir, '{sn}{suffix}_contamination_sorted.bam'.format(
+            sn=sample_name,
+            suffix=suffix,
+        )),
+    )
+
+
 def read_contig_fast(contig_name, bamfile_name, reference_fasta, allele_records,
                      quality_cutoff=20, base_cutoff=None,
                      base_fraction_cutoff=None, fasta=False, error_cutoff=1.0,
@@ -1154,14 +1189,27 @@ def read_contig_fast(contig_name, bamfile_name, reference_fasta, allele_records,
                 if subsample:
                     if (zlib.crc32(r.query_name.encode('ascii', 'ignore')) & 0xffffffff) >= keep_thresh:
                         continue
+                qseq = r.query_sequence
                 qq = r.query_qualities
-                if qq is not None:
-                    arr = np.frombuffer(qq, dtype=np.uint8)[r.query_alignment_start:r.query_alignment_end]
-                    mask = arr >= quality_cutoff
-                    qual_count += int(mask.sum())
-                    qual_sum += int(arr[mask].sum())
-                    if mask.any():
-                        error_prob_sum += float(np.power(10.0, -(arr[mask].astype(np.float64) / 10.0)).sum())
+                if qseq is None:
+                    continue
+                for qpos, rpos in r.get_aligned_pairs(matches_only=True):
+                    if qpos is None or rpos is None or not 0 <= rpos < ref_len:
+                        continue
+                    if (qseq[qpos] != reference_sequence[rpos]
+                            and _has_nearby_snv(
+                                reference_sequence=reference_sequence,
+                                query_sequence=qseq,
+                                contig_pos=rpos,
+                                query_pos=qpos,
+                                query_alignment_end=r.query_alignment_end,
+                            )):
+                        continue
+                    qual = _base_quality(qq, qpos)
+                    if qual >= quality_cutoff:
+                        qual_count += 1
+                        qual_sum += qual
+                        error_prob_sum += 10 ** (-(qual / 10.0))
             base_cutoff, error_perc = _determine_cutoff_from_stats(
                 qual_sum=qual_sum,
                 qual_count=qual_count,
@@ -1185,7 +1233,6 @@ def read_contig_fast(contig_name, bamfile_name, reference_fasta, allele_records,
         cand_min = cand_list[0]
         cand_max = cand_list[-1]
         unfiltered = {p: {} for p in cand_list}
-        ref_limit = ref_len - 1
 
         for r in bamfile.fetch(contig_name, cand_min, cand_max + 1):
             if r.is_unmapped or r.is_secondary or r.is_qcfail or r.is_duplicate:
@@ -1206,7 +1253,6 @@ def read_contig_fast(contig_name, bamfile_name, reference_fasta, allele_records,
             if qseq is None:
                 continue
             qquals = r.query_qualities
-            q_end_limit = r.query_alignment_end - 1
             qname = r.query_name
             is_r1 = r.is_read1
             cig = r.cigartuples
@@ -1219,18 +1265,14 @@ def read_contig_fast(contig_name, bamfile_name, reference_fasta, allele_records,
                     qbase = qseq[qpos]
                     rbase = reference_sequence[pos]
                     match = (qbase == rbase)
-                    if not match:
-                        add_base = True
-                        for offset in (-5, -4, -3, -2, -1, 1, 2, 3, 4, 5):
-                            cpos = pos + offset
-                            if 0 <= cpos < ref_limit:
-                                rpos = qpos + offset
-                                if 0 <= rpos < q_end_limit:
-                                    if reference_sequence[cpos] != qseq[rpos]:
-                                        add_base = False
-                                        break
-                        if not add_base:
-                            continue
+                    if (not match and _has_nearby_snv(
+                            reference_sequence=reference_sequence,
+                            query_sequence=qseq,
+                            contig_pos=pos,
+                            query_pos=qpos,
+                            query_alignment_end=r.query_alignment_end,
+                    )):
+                        continue
                     qual = _base_quality(qquals, qpos)
                     col_dict = unfiltered[pos]
                     rd = col_dict.get(qname)
@@ -1252,18 +1294,14 @@ def read_contig_fast(contig_name, bamfile_name, reference_fasta, allele_records,
                     qbase = qseq[qpos]
                     rbase = reference_sequence[pos]
                     match = (qbase == rbase)
-                    if not match:
-                        add_base = True
-                        for offset in (-5, -4, -3, -2, -1, 1, 2, 3, 4, 5):
-                            cpos = pos + offset
-                            if 0 <= cpos < ref_limit:
-                                rpos = qpos + offset
-                                if 0 <= rpos < q_end_limit:
-                                    if reference_sequence[cpos] != qseq[rpos]:
-                                        add_base = False
-                                        break
-                        if not add_base:
-                            continue
+                    if (not match and _has_nearby_snv(
+                            reference_sequence=reference_sequence,
+                            query_sequence=qseq,
+                            contig_pos=pos,
+                            query_pos=qpos,
+                            query_alignment_end=r.query_alignment_end,
+                    )):
+                        continue
                     qual = _base_quality(qquals, qpos)
                     col_dict = unfiltered[pos]
                     rd = col_dict.get(qname)
@@ -1857,7 +1895,11 @@ def find_contamination(pair, output_folder, databases_folder, base_cutoff, forwa
     gene_alleles = find_rmlst_type(kma_report=kma_report + '.res',
                                    rmlst_report=rmlst_report)
 
-    rmlst_fasta = os.path.join(sample_tmp_dir, '{sn}_alleles.fasta'.format(sn=sample_name))
+    rmlst_fasta, outbam, sorted_bam = _reference_cache_paths(
+        sample_tmp_dir=sample_tmp_dir,
+        sample_name=sample_name,
+        consensus_ref=consensus_ref,
+    )
     if not os.path.isfile(rmlst_fasta):
         if consensus_ref and os.path.isfile(kma_report + '.fsa'):
             kma_consensus = {}
@@ -1888,8 +1930,6 @@ def find_contamination(pair, output_folder, databases_folder, base_cutoff, forwa
     try:
         if not os.path.isfile(rmlst_fasta + '.fai'):
             pysam.faidx(rmlst_fasta)
-        outbam = os.path.join(sample_tmp_dir, '{sn}_contamination.bam'.format(sn=sample_name))
-        sorted_bam = os.path.join(sample_tmp_dir, '{sn}_contamination_sorted.bam'.format(sn=sample_name))
         outsam = outbam.replace('.bam', '.sam')
         if not os.path.isfile(sorted_bam):
             if paired:
@@ -2100,11 +2140,69 @@ def write_output(output_report, sample_name, multi_positions, genus, total_gene_
     :param median_contam_percent: Informational median of the per-cSNV contamination percentages, or 'ND'.
     :param contam_percent_sd: Informational standard deviation of the per-cSNV contamination percentages, or 'ND'.
     """
+    header = [
+        'Sample', 'Genus', 'NumContamSNVs', 'ContamStatus',
+        'MedianContamPercent', 'ContamPercentSD', 'BasesExamined',
+        'DatabaseDownloadDate',
+    ]
+    legacy_header = [
+        'Sample', 'Genus', 'NumContamSNVs', 'ContamStatus',
+        'BasesExamined', 'DatabaseDownloadDate',
+    ]
+
     # If the report file hasn't been created, make it, with appropriate header.
     if not os.path.isfile(output_report):
-        with open(os.path.join(output_report), 'w') as f:
-            f.write('Sample,Genus,NumContamSNVs,ContamStatus,MedianContamPercent,ContamPercentSD,'
-                    'BasesExamined,DatabaseDownloadDate\n')
+        with open(output_report, 'w', newline='', encoding='utf-8') as f:
+            csv.writer(f).writerow(header)
+    else:
+        with open(output_report, newline='', encoding='utf-8-sig') as f:
+            rows = list(csv.reader(f))
+        if not rows or rows[0] not in (header, legacy_header):
+            raise ValueError(
+                'Unsupported report header in {}. Expected the current or '
+                'legacy ConFindr report format.'.format(output_report)
+            )
+        expected_data_columns = (
+            (len(legacy_header), len(header))
+            if rows[0] == legacy_header else (len(header),)
+        )
+        for line_number, row in enumerate(rows[1:], start=2):
+            if len(row) not in expected_data_columns:
+                raise ValueError(
+                    'Invalid report row {} in {}: expected {} columns, '
+                    'found {}.'.format(
+                        line_number,
+                        output_report,
+                        ' or '.join(map(str, expected_data_columns)),
+                        len(row),
+                    )
+                )
+
+        if rows[0] == legacy_header:
+            temp_path = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode='w',
+                    newline='',
+                    encoding='utf-8',
+                    dir=os.path.dirname(os.path.abspath(output_report)),
+                    delete=False,
+                ) as temp_file:
+                    temp_path = temp_file.name
+                    writer = csv.writer(temp_file)
+                    writer.writerow(header)
+                    for row in rows[1:]:
+                        if len(row) == len(legacy_header):
+                            row = row[:4] + ['ND', 'ND'] + row[4:]
+                        writer.writerow(row)
+                os.chmod(
+                    temp_path,
+                    stat.S_IMODE(os.stat(output_report).st_mode),
+                )
+                os.replace(temp_path, output_report)
+            finally:
+                if temp_path and os.path.exists(temp_path):
+                    os.unlink(temp_path)
     if pysam_pass:
         if multi_positions >= snp_cutoff or len(genus.split(':')) > 1:
             contaminated = True
@@ -2113,16 +2211,18 @@ def write_output(output_report, sample_name, multi_positions, genus, total_gene_
     else:
         contaminated = 'Pysam SamtoolsError'
         multi_positions = 'ND'
-    with open(output_report, 'a+') as f:
-        f.write('{samplename},{genus},{numcontamsnvs},{contamstatus},{median_contam_percent},{contam_percent_sd},'
-                '{gene_length},{database_download_date}\n'.format(samplename=sample_name,
-                                                                  genus=genus,
-                                                                  numcontamsnvs=multi_positions,
-                                                                  contamstatus=contaminated,
-                                                                  median_contam_percent=median_contam_percent,
-                                                                  contam_percent_sd=contam_percent_sd,
-                                                                  gene_length=total_gene_length,
-                                                                  database_download_date=database_download_date))
+    with open(output_report, 'a+', newline='', encoding='utf-8') as f:
+        writer = csv.writer(f)
+        writer.writerow([
+            sample_name,
+            genus,
+            multi_positions,
+            contaminated,
+            median_contam_percent,
+            contam_percent_sd,
+            total_gene_length,
+            database_download_date,
+        ])
 
 
 def check_for_databases_and_download(database_location):
