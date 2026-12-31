@@ -21,8 +21,9 @@ jobs:
             conda config --add channels bioconda
             conda config --set always_yes yes --set changeps1 no
             conda activate
-            mamba create -n confindr bioconda::confindr=0.8.2
+            mamba create -n confindr bioconda::confindr=0.8.2 pip
             source activate confindr
+            python -m pip install --no-deps -e .
             wget https://api.figshare.com/v2/file/download/41228577 -O test_samples.tar.gz && \
               tar -xzvf test_samples.tar.gz && \
               mv test_samples/ tests/ && \
