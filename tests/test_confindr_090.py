@@ -1,7 +1,9 @@
 import csv
+import math
 import os
 import subprocess
 import sys
+import textwrap
 import pysam
 import pytest
 from Bio.Seq import Seq
@@ -191,7 +193,41 @@ def test_congruent_reporting_and_count_only_filter():
     assert passed == {}
 
 
-def test_sample_cutoffs_unchanged(tmp_path):
+def sample_cutoff(bases, cgmlst_db=None, fasta=False):
+    # Execute the cutoff selection used by the analysis itself.
+    with open(M.__file__) as f:
+        lines = f.read().splitlines()
+    starts = [i for i, line in enumerate(lines)
+              if line == '    if cgmlst_db is None:'
+              and i + 1 < len(lines) and 'snp_cutoff =' in lines[i + 1]]
+    assert len(starts) == 1
+    start = starts[0]
+    end = next(i for i in range(start + 1, len(lines)) if not lines[i].strip())
+    block = textwrap.dedent(chr(10).join(lines[start:end]))
+    ns = {'math': math, 'rmlst_gene_length': bases, 'cgmlst_db': cgmlst_db, 'fasta': fasta}
+    exec(compile(block, M.__file__, 'exec'), ns)
+    return ns['snp_cutoff']
+
+
+def test_rmlst_sample_cutoffs(tmp_path):
+    for bases, expected in [(0, 1), (1, 1), (5000, 1), (10000, 1), (10001, 2),
+                            (20000, 2), (20931, 3), (30000, 3), (30001, 4)]:
+        assert sample_cutoff(bases) == expected
+    assert sample_cutoff(20931, cgmlst_db='cg.fasta', fasta=False) == 10
+    assert sample_cutoff(20931, cgmlst_db='cg.fasta', fasta=True) == 1
+    for n, expected in [(0, 'False'), (2, 'False'), (3, 'True')]:
+        p = str(tmp_path / ('rmlst%d.csv' % n))
+        M.write_output(p, 's', n, 'Salmonella', 20931, 'ND', snp_cutoff=sample_cutoff(20931))
+        with open(p) as f:
+            text = f.read()
+        assert text.strip().splitlines()[-1].split(',')[3] == expected
+    zero = str(tmp_path / 'zero.csv')
+    M.write_output(zero, 's', 0, 'Salmonella', 0, 'ND', snp_cutoff=sample_cutoff(0))
+    with open(zero) as f:
+        assert f.read().strip().splitlines()[-1].split(',')[3] == 'False'
+
+
+def test_cgmlst_sample_cutoffs_unchanged(tmp_path):
     for n, expected in [(9, 'False'), (10, 'True')]:
         p = str(tmp_path / ('report%d.csv' % n))
         M.write_output(p, 's', n, 'Salmonella', 1000, 'ND', snp_cutoff=10)
@@ -257,10 +293,10 @@ def test_estimate_percent_contamination_missing_or_empty(tmp_path):
 
 def test_report_has_informational_median_columns(tmp_path):
     p = str(tmp_path / 'confindr_report.csv')
-    M.write_output(p, 's1', 3, 'Salmonella', 20000, 'ND', snp_cutoff=4,
+    M.write_output(p, 's1', 3, 'Salmonella', 20931, 'ND', snp_cutoff=3,
                    median_contam_percent='12.50', contam_percent_sd='3.10')
-    M.write_output(p, 's2', 3, 'Salmonella', 20000, 'ND', snp_cutoff=4)
-    M.write_output(p, 's3', 4, 'Salmonella', 20000, 'ND', snp_cutoff=4,
+    M.write_output(p, 's2', 3, 'Salmonella', 20931, 'ND', snp_cutoff=3)
+    M.write_output(p, 's3', 4, 'Salmonella', 20931, 'ND', snp_cutoff=3,
                    median_contam_percent='1.00', contam_percent_sd='0.50')
     with open(p) as f:
         rows = list(csv.DictReader(f))
@@ -271,6 +307,6 @@ def test_report_has_informational_median_columns(tmp_path):
     assert (rows[0]['MedianContamPercent'], rows[0]['ContamPercentSD']) == ('12.50', '3.10')
     assert (rows[1]['MedianContamPercent'], rows[1]['ContamPercentSD']) == ('ND', 'ND')
     # Informational only: the same cSNV count gives the same call whatever the percentages.
-    assert rows[0]['ContamStatus'] == rows[1]['ContamStatus'] == 'False'
+    assert rows[0]['ContamStatus'] == rows[1]['ContamStatus'] == 'True'
     assert rows[2]['ContamStatus'] == 'True'
-    assert rows[0]['BasesExamined'] == '20000'
+    assert rows[0]['BasesExamined'] == '20931'

@@ -2,12 +2,12 @@
 
 ## 0.9.0 - 2026-12-30
 
-This release changes contamination calling and adds optional performance improvements. The sample-level cutoffs are unchanged pending review: rMLST uses `ceil(BasesExamined / 10000) + 1`, and `--cgmlst` uses 10 for reads (1 for FASTA input).
+This release changes contamination calling and adds optional performance improvements. The rMLST sample cutoff is now `ceil(BasesExamined / 10000)` with a floor of 1, instead of `ceil(BasesExamined / 10000) + 1`. `--cgmlst` remains 10 for reads (1 for FASTA input).
 
 ### Fixed
 
 - **Reverse-strand base quality:** The Python pileup now uses the FASTQ quality of the aligned base on reverse-strand reads, matching the original qualities used by the fast pileup. Impact: low-quality reverse-strand bases no longer pass because of a quality score from the opposite end of the read, and vice versa; cSNV counts changed in 12 of the 51 rMLST paper samples, with no change to their sample calls.
-- **Reference-independent cSNV counting:** A column is counted only when at least two distinct A/C/G/T bases each pass the same count and fraction filters, in both pileup paths. Impact: fixed differences from the reference are no longer counted, removing all false calls in the five clean Salmonella controls run with the minimal 305-gene panel; some mixtures near the sample cutoff can now be called clean, including rMLST Lab8 at 5%. Ambiguous N bases are not counted as an allele.
+- **Reference-independent cSNV counting:** A column is counted only when at least two distinct A/C/G/T bases each pass the same count and fraction filters, in both pileup paths. Impact: fixed differences from the reference are no longer counted, removing all false calls in the five clean Salmonella controls run with the minimal 305-gene panel; some mixtures near the sample cutoff can now be called clean, including rMLST Lab8 at 5% under the previous cutoff; the 0.9.0 rMLST cutoff recovers Lab8. Ambiguous N bases are not counted as an allele.
 - **Adaptive base cutoff:** `determine_cutoff` now uses the mean of per-base error probabilities and a binomial test for the expected number of error-supported positions per gene, with a cap of 20 unless the supplied cutoff is already higher. Impact: the calculation always terminates and is stricter for non-default `-b` values; default `-b 3` still bypasses adaptive adjustment, so default calls are unaffected.
 - **Congruent-pair reporting:** Congruent counts are accumulated by checking the congruent dictionary, and the branch without a fraction cutoff records a call only when the congruent count meets the base cutoff. Impact: reported congruent counts are corrected, and calls with a disabled fraction filter no longer include congruent sites below the count cutoff; with the default fraction filter, the second change does not affect calls.
 
@@ -21,6 +21,7 @@ This release changes contamination calling and adds optional performance improve
 
 ### Changed
 
+- **Lower rMLST sample cutoff:** rMLST now calls a sample contaminated when it has at least `ceil(BasesExamined / 10000)` cSNVs, with a minimum cutoff of 1 for very short panels: `max(1, ceil(BasesExamined / 10000))`. Previously the cutoff was `ceil(BasesExamined / 10000) + 1`. Impact: on the paper samples the cutoff is 3 instead of 4, recovering Lab8 (5%) and giving 13/13 detection at 5%, with 0/16 clean controls flagged. Among the 1,113 recounted full-run samples, flagged samples increase from 46 to 55; these samples have no independent contamination labels. cgMLST cutoffs are unchanged: 10 for reads and 1 for FASTA input.
 - Historical pipelines that need the 0.8.2 quality indexing or reference-dependent cSNV rule must use ConFindR 0.8.2 or run from that release's source. There are no command-line switches for the old behaviour.
 
 ## 0.8.2 - 2025-02-07

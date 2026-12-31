@@ -2046,7 +2046,7 @@ def find_contamination(pair, output_folder, databases_folder, base_cutoff, forwa
     for multibase_position_dict in multibase_dict_list:
         multi_positions += sum([len(snp_positions) for snp_positions in multibase_position_dict.values()])
     if cgmlst_db is None:
-        snp_cutoff = math.ceil(rmlst_gene_length / 10000) + 1
+        snp_cutoff = max(1, math.ceil(rmlst_gene_length / 10000))
     elif fasta:
         snp_cutoff = 1
     else:

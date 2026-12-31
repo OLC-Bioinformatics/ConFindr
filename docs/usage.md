@@ -160,7 +160,8 @@ is contaminated, and `False` if a sample is not contaminated. Detailed descripti
 If multiple genera were found, they will all be listed here, separated by a `:`
 - `NumContamSNVs`: The number of times ConFindr found sites with more than one base present.
 - `ContamStatus`: The most important of all! Will read `True` if contamination is present in the sample, and `False` if contamination is not present. The result will be `True` if any of the following conditions are met:
-	- More than 1 contaminating SNV per 10000 base pairs examined was found.
+	- With rMLST, the number of contaminating SNVs is at least `ceil(BasesExamined / 10000)`, with a minimum cutoff of 1. For about 21,000 bases examined, the cutoff is 3.
+	- With `--cgmlst`, at least 10 contaminating SNVs were found in reads, or at least 1 in FASTA input.
 	- There is cross contamination between genera.
 - `MedianContamPercent`: Informational only. The median, across the cSNV sites in the sample's `samplename_contamination.csv`, of the percentage of reads at that site carrying the contaminating base (`SNVCoverage / TotalCoverage * 100`). It gives a rough estimate of the contamination level and is not used to decide `ContamStatus`. It is `ND` when no per-site report is available.
 - `ContamPercentSD`: Informational only. The sample standard deviation of those per-site percentages (0.00 if there is only one site), or `ND`.
