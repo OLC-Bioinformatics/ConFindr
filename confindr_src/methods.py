@@ -114,6 +114,17 @@ def dependency_check(dependency):
         return False
 
 
+def _mate_path(name, from_id, to_id):
+    """Return the path of the mate file, replacing the read identifier in the file name only.
+
+    Replacing it in the whole path breaks paired-read detection when a directory name contains the
+    identifier (for example a folder called run_104 with -fid _1), and the mates are then treated
+    as unpaired reads.
+    """
+    directory, base = os.path.split(name)
+    return os.path.join(directory, base.replace(from_id, to_id))
+
+
 def find_paired_reads(fastq_directory, forward_id='_R1', reverse_id='_R2'):
     """
     Looks at a directory to try to find paired fastq files. Should be able to find anything fastq.
@@ -126,8 +137,9 @@ def find_paired_reads(fastq_directory, forward_id='_R1', reverse_id='_R2'):
 
     fastq_files = glob.glob(os.path.join(fastq_directory, '*.f*q*'))
     for name in sorted(fastq_files):
-        if forward_id in name and os.path.isfile(name.replace(forward_id, reverse_id)):
-            pair_list.append([name, name.replace(forward_id, reverse_id)])
+        mate = _mate_path(name, forward_id, reverse_id)
+        if forward_id in os.path.basename(name) and os.path.isfile(mate):
+            pair_list.append([name, mate])
     return pair_list
 
 
@@ -151,11 +163,12 @@ def find_unpaired_reads(fastq_directory, forward_id='_R1', reverse_id='_R2', fin
         # 1) They don't have the forward identifier or the reverse identifier in their name.
         # 2) They have forward but the reverse isn't there.
         # 3) They have reverse but the forward isn't there.
-        if forward_id not in name and reverse_id not in name:
+        base = os.path.basename(name)
+        if forward_id not in base and reverse_id not in base:
             read_list.append([name])
-        elif forward_id in name and not os.path.isfile(name.replace(forward_id, reverse_id)):
+        elif forward_id in base and not os.path.isfile(_mate_path(name, forward_id, reverse_id)):
             read_list.append([name])
-        elif reverse_id in name and not os.path.isfile(name.replace(reverse_id, forward_id)):
+        elif reverse_id in base and not os.path.isfile(_mate_path(name, reverse_id, forward_id)):
             read_list.append([name])
     return read_list
 
