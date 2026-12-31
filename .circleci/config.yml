@@ -28,7 +28,7 @@ jobs:
               tar -xzvf test_samples.tar.gz && \
               mv test_samples/ tests/ && \
               rm test_samples.tar.gz
-            python -m pytest tests/ -vvv
+            PYTHONUNBUFFERED=1 python -u -m pytest -s tests/ -vvv
 workflows:
     build_and_test:
       jobs:
