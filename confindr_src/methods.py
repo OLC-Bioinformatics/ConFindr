@@ -91,7 +91,17 @@ def run_cmd(cmd):
     :return: out, err: Strings that are the stdout and stderr from the command called.
     """
     p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    out, err = p.communicate()
+    command_name = cmd.split(maxsplit=1)[0] if cmd.strip() else 'command'
+    heartbeat_interval = 60
+    elapsed = 0
+    while True:
+        try:
+            out, err = p.communicate(timeout=heartbeat_interval)
+            break
+        except subprocess.TimeoutExpired:
+            elapsed += heartbeat_interval
+            logging.info('External command {} is still running after {} seconds.'
+                         .format(command_name, elapsed))
     out = out.decode('utf-8')
     err = err.decode('utf-8')
     if p.returncode != 0:

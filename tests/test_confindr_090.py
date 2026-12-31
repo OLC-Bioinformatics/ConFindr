@@ -1,4 +1,5 @@
 import csv
+import logging
 import math
 import os
 import subprocess
@@ -12,6 +13,29 @@ from confindr_src import methods as M
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RC = str.maketrans('ACGTN', 'TGCAN')
+
+
+def test_run_cmd_logs_heartbeat_while_process_runs(monkeypatch, caplog):
+    class SlowProcess:
+        returncode = 0
+
+        def __init__(self):
+            self.calls = 0
+
+        def communicate(self, timeout=None):
+            assert timeout == 60
+            self.calls += 1
+            if self.calls == 1:
+                raise subprocess.TimeoutExpired('slow-tool', timeout)
+            return b'output\n', b''
+
+    process = SlowProcess()
+    monkeypatch.setattr(M.subprocess, 'Popen', lambda *args, **kwargs: process)
+    caplog.set_level(logging.INFO)
+
+    assert M.run_cmd('slow-tool --flag') == ('output\n', '')
+    assert process.calls == 2
+    assert 'External command slow-tool is still running after 60 seconds.' in caplog.text
 
 
 def old_reference_dependent_calls(sites):
