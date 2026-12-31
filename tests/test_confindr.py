@@ -35,6 +35,7 @@ def test_integration():
         "-i", "tests/test_samples",
         "-o", "confindr_integration_output",
         "-d", "databases",
+        "-t", "2",
         "-k",
         "-Xmx", "6g"
     ]
