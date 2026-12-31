@@ -1,3 +1,4 @@
+import csv
 import os
 import subprocess
 import sys
@@ -216,3 +217,60 @@ def test_cli_has_no_legacy_switches():
         p = run_cli('-i', 'unused_input', '-o', 'unused_output', flag)
         assert p.returncode != 0
         assert 'unrecognized arguments' in p.stderr
+
+
+def write_contam_csv(path, rows):
+    with open(path, 'w') as f:
+        f.write('Gene,Position,RefBase,CongruentSNVs,TotalSNVs,ForwardSNVs,ReverseSNVs,SNVCoverage,TotalCoverage,'
+                'BaseCutoff,ErrorPercent\n')
+        for snv, total in rows:
+            f.write('gene,1,A,0,0,0,0,{},{},3,0.1\n'.format(snv, total))
+
+
+def test_estimate_percent_contamination_median_and_sd(tmp_path):
+    import statistics
+    p = str(tmp_path / 's_contamination.csv')
+    # 10%, 20%, 100%, 30%; the 100% outlier does not move the median.
+    write_contam_csv(p, [(10, 100), (20, 100), (50, 50), (30, 100)])
+    med, sd = M.estimate_percent_contamination(p)
+    assert med == '25.00'
+    assert sd == '%.2f' % statistics.stdev([10.0, 20.0, 100.0, 30.0])
+    # Rows with zero total coverage are skipped.
+    write_contam_csv(p, [(10, 100), (0, 0), (30, 100)])
+    assert M.estimate_percent_contamination(p) == ('20.00', '%.2f' % statistics.stdev([10.0, 30.0]))
+    # A single usable row has SD 0.00.
+    write_contam_csv(p, [(7, 50)])
+    assert M.estimate_percent_contamination(p) == ('14.00', '0.00')
+
+
+def test_estimate_percent_contamination_missing_or_empty(tmp_path):
+    assert M.estimate_percent_contamination(str(tmp_path / 'missing_contamination.csv')) == ('ND', 'ND')
+    p = str(tmp_path / 'empty_contamination.csv')
+    write_contam_csv(p, [])
+    assert M.estimate_percent_contamination(p) == ('ND', 'ND')
+    write_contam_csv(p, [(0, 0)])
+    assert M.estimate_percent_contamination(p) == ('ND', 'ND')
+    with open(p, 'w') as f:
+        f.write('Gene,Position\nx,1\n')
+    assert M.estimate_percent_contamination(p) == ('ND', 'ND')
+
+
+def test_report_has_informational_median_columns(tmp_path):
+    p = str(tmp_path / 'confindr_report.csv')
+    M.write_output(p, 's1', 3, 'Salmonella', 20000, 'ND', snp_cutoff=4,
+                   median_contam_percent='12.50', contam_percent_sd='3.10')
+    M.write_output(p, 's2', 3, 'Salmonella', 20000, 'ND', snp_cutoff=4)
+    M.write_output(p, 's3', 4, 'Salmonella', 20000, 'ND', snp_cutoff=4,
+                   median_contam_percent='1.00', contam_percent_sd='0.50')
+    with open(p) as f:
+        rows = list(csv.DictReader(f))
+        f.seek(0)
+        header = f.readline().strip()
+    assert header == ('Sample,Genus,NumContamSNVs,ContamStatus,MedianContamPercent,ContamPercentSD,'
+                      'BasesExamined,DatabaseDownloadDate')
+    assert (rows[0]['MedianContamPercent'], rows[0]['ContamPercentSD']) == ('12.50', '3.10')
+    assert (rows[1]['MedianContamPercent'], rows[1]['ContamPercentSD']) == ('ND', 'ND')
+    # Informational only: the same cSNV count gives the same call whatever the percentages.
+    assert rows[0]['ContamStatus'] == rows[1]['ContamStatus'] == 'False'
+    assert rows[2]['ContamStatus'] == 'True'
+    assert rows[0]['BasesExamined'] == '20000'

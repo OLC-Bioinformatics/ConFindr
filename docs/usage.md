@@ -152,7 +152,7 @@ In any future uses of ConFindr, databases will not need to be re-downloaded.
 
 The results file that ConFindr produces is in comma-separated value (CSV) format, which can be opened by any spreadsheet application (Excel, LibreOffice, etc.) or your favorite text editor.
 
-The file has the following headers: `Sample`, `Genus`, `NumContamSNVs`, `ContamStatus`, and `BasesExamined`. Of these, **ContamStatus is the most important**—it will be `True` if a sample
+The file has the following headers: `Sample`, `Genus`, `NumContamSNVs`, `ContamStatus`, `MedianContamPercent`, `ContamPercentSD`, `BasesExamined`, and `DatabaseDownloadDate`. Of these, **ContamStatus is the most important**—it will be `True` if a sample
 is contaminated, and `False` if a sample is not contaminated. Detailed descriptions of each header follow.
 
 - `Sample`: The name of the sample. ConFindr will take everything before the first underscore (\_) character to be the name of the sample, as done with samples coming from an Illumina MiSeq.
@@ -162,6 +162,8 @@ If multiple genera were found, they will all be listed here, separated by a `:`
 - `ContamStatus`: The most important of all! Will read `True` if contamination is present in the sample, and `False` if contamination is not present. The result will be `True` if any of the following conditions are met:
 	- More than 1 contaminating SNV per 10000 base pairs examined was found.
 	- There is cross contamination between genera.
+- `MedianContamPercent`: Informational only. The median, across the cSNV sites in the sample's `samplename_contamination.csv`, of the percentage of reads at that site carrying the contaminating base (`SNVCoverage / TotalCoverage * 100`). It gives a rough estimate of the contamination level and is not used to decide `ContamStatus`. It is `ND` when no per-site report is available.
+- `ContamPercentSD`: Informational only. The sample standard deviation of those per-site percentages (0.00 if there is only one site), or `ND`.
 - `BasesExamined`: The number of bases ConFindr examined when making the contamination call. Will usally be around 20kb for rMLST databases,
  and will vary when other databases are used.
 - `DatabaseDownloadDate`: Date that rMLST databases were downloaded, if you have them. As these are curated and updated regularly,
